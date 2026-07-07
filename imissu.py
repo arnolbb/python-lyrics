@@ -1,11 +1,17 @@
-import os
-import sys
-import time
-import random
-import unicodedata
-import textwrap
+"""Terminal lyric animation for Raim Laode - Dunia Yang Nanti."""
 
-# Quote utama di tengah layar
+from __future__ import annotations
+
+import os
+import random
+import sys
+import textwrap
+import time
+import unicodedata
+from dataclasses import dataclass
+from typing import Iterable
+
+
 QUOTE_TEXT = (
     "Cinta akan datang pada waktunya, tapi ketangguhan tidak bisa ditunda. "
     "Jadi sebelum sibuk mencari siapa yang mau menemanimu, pastikan Anda sudah tahu siapa dirimu. "
@@ -13,209 +19,233 @@ QUOTE_TEXT = (
     "bukanlah hadiah, melainkan ujian yang bisa mematahkan dua hati sekaligus."
 )
 
-# Isi lirik Raim Laode - Dunia Yang Nanti di sini.
-# Format: ("teks lirik", durasi_detik)
 LYRICS = [
-    ("Dunia Yang Nanti - Raim Laode", 3),
-    ("Itulah kenapa jatuh cinta dikatakan jatuh", 9),
-    ("Karena sebagaimana kita jatuh", 4),
-    ("kita tidak punya kuasa", 4),
-    ("Pilih jatuh pada hati yang mana", 6),
+    ("Dunia Yang Nanti - Raim Laode", 3.0),
+    ("Itulah kenapa jatuh cinta dikatakan jatuh", 9.0),
+    ("Karena sebagaimana kita jatuh", 4.0),
+    ("kita tidak punya kuasa", 4.0),
+    ("Pilih jatuh pada hati yang mana", 6.0),
 ]
 
-# Set karakter Unicode estetik pilihanmu
-FLAKES = ["⋆", "꙳", "•", "❅", "‧", "❆", "₊"]
-WIDTH = 70
-HEIGHT = 22
-FPS = 0.04
+FLAKES = ("⋆", "꙳", "•", "❅", "‧", "❆", "₊")
+TITLE_LINES = (
+    "⋆꙳•❅*‧ ‧*❆ ₊⋆",
+    "Before Love",
+    "Dunia Yang Nanti",
+    "⋆꙳•❅*‧ ‧*❆ ₊⋆",
+)
+CLOSING_LINES = ("selesaikan dirimu dulu.",)
+SONG_LABEL = "── Dunia Yang Nanti ──"
 
-def clear():
+DEFAULT_WIDTH = 70
+DEFAULT_HEIGHT = 22
+MIN_WIDTH = 46
+MIN_HEIGHT = 18
+FPS = 0.04
+SNOW_FALL_CHANCE = 0.09
+SNOW_CLEAR_CHANCE = 0.10
+SNOW_SPAWN_CHANCE = 0.01
+INTRO_SECONDS = 3.0
+QUOTE_SECONDS = 4.0
+CLOSING_SECONDS = 3.5
+
+
+@dataclass(frozen=True)
+class CanvasSize:
+    width: int
+    height: int
+
+
+def clear_screen() -> None:
     os.system("cls" if os.name == "nt" else "clear")
 
-def hide_cursor():
+
+def hide_cursor() -> None:
     sys.stdout.write("\033[?25l")
     sys.stdout.flush()
 
-def show_cursor():
+
+def show_cursor() -> None:
     sys.stdout.write("\033[?25h")
     sys.stdout.flush()
 
-def get_padding(height=HEIGHT):
+
+def visual_length(text: str) -> int:
+    return sum(2 if is_wide_char(char) else 1 for char in text)
+
+
+def is_wide_char(char: str) -> bool:
+    return unicodedata.east_asian_width(char) in {"W", "F"}
+
+
+def get_canvas_size() -> CanvasSize:
+    """Return canvas size that fits small terminals without forcing resize."""
     try:
-        term_height = os.get_terminal_size().lines
-        return max(0, (term_height - height) // 2)
+        terminal = os.get_terminal_size()
+    except OSError:
+        return CanvasSize(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+
+    width = max(MIN_WIDTH, min(DEFAULT_WIDTH, terminal.columns - 2))
+    height = max(MIN_HEIGHT, min(DEFAULT_HEIGHT, terminal.lines - 2))
+    return CanvasSize(width, height)
+
+
+def get_vertical_padding(height: int) -> int:
+    try:
+        terminal_height = os.get_terminal_size().lines
     except OSError:
         return 0
 
-def get_canvas_size():
-    """Ambil ukuran terminal VS Code tanpa memaksa user memperbesar terminal."""
-    try:
-        size = os.get_terminal_size()
-        width = max(46, min(WIDTH, size.columns - 2))
-        height = max(18, min(HEIGHT, size.lines - 2))
-        return width, height
-    except OSError:
-        return WIDTH, HEIGHT
+    return max(0, (terminal_height - height) // 2)
 
-def get_visual_length(text):
-    """Menghitung panjang visual teks, memperhitungkan karakter double-width"""
-    length = 0
-    for char in text:
-        if unicodedata.east_asian_width(char) in ('W', 'F'):
-            length += 2
-        else:
-            length += 1
-    return length
 
-def wrap_quote(text, width):
-    """Bungkus quote agar muat terminal kecil."""
+def wrap_text(text: str, width: int) -> list[str]:
     return textwrap.wrap(text, width=max(28, width - 8))
 
-def fit_text(text, width):
-    """Potong teks panjang agar tetap rapi di terminal kecil."""
+
+def fit_text(text: str, width: int) -> str:
     max_width = max(10, width - 4)
-    if get_visual_length(text) <= max_width:
+    if visual_length(text) <= max_width:
         return text
-    return text[:max_width - 3].rstrip() + "..."
 
-def put_centered_text(frame, text, row, width, height):
-    """Menempel teks tepat di tengah berdasarkan panjang visual."""
+    return f"{text[: max_width - 3].rstrip()}..."
+
+
+def new_frame(width: int, height: int) -> list[list[str]]:
+    return [[" "] * width for _ in range(height)]
+
+
+def write_centered(frame: list[list[str]], text: str, row: int, width: int) -> None:
+    if not 0 <= row < len(frame):
+        return
+
     text = fit_text(text, width)
-    visual_len = get_visual_length(text)
-    col = (width - visual_len) // 2
+    column = (width - visual_length(text)) // 2
 
-    for ch in text:
-        char_len = 2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1
-        if 0 <= row < height and 0 <= col < width and col + char_len <= width:
-            frame[row][col] = ch
-            if char_len == 2:
-                frame[row][col + 1] = ""
-        col += char_len
+    for char in text:
+        char_width = 2 if is_wide_char(char) else 1
+        if 0 <= column < width and column + char_width <= width:
+            frame[row][column] = char
+            if char_width == 2:
+                frame[row][column + 1] = ""
+        column += char_width
 
-def render(lyric: str, snow: list[list[str]], quote_lines=None, width=WIDTH, height=HEIGHT) -> str:
-    """Render partikel, quote di tengah, dan lirik di bawah."""
-    
-    # Geser salju ke bawah (logic dari bawah ke atas)
-    for r in range(height - 1, 0, -1):
-        for c in range(width):
-            if snow[r - 1][c] != " ":
-                # Kecepatan sedang
-                if random.random() < 0.09:
-                    snow[r][c] = snow[r - 1][c]
-                    snow[r - 1][c] = " "
 
-    # Bersihkan baris paling bawah secara berkala
-    for c in range(width):
-        if random.random() < 0.10:
-            snow[height - 1][c] = " "
-
-    # Spawn salju baru di baris paling atas
-    for c in range(width):
-        if snow[0][c] == " ":
-            # PERBAIKAN: Peluang diturunkan ke 0.015 agar salju lebih sedikit & bersih
-            snow[0][c] = random.choice(FLAKES) if random.random() < 0.010 else " "
-    
-    # Duplikat frame untuk rendering teks tanpa merusak array utama salju
-    frame = [row[:] for row in snow]
-    if quote_lines:
-        quote_start = max(2, (height - len(quote_lines)) // 2 - 2)
-        for i, line in enumerate(quote_lines):
-            row = quote_start + i
-            if 0 <= row < height:
-                frame[row] = [" "] * width
-                put_centered_text(frame, line, row, width, height)
-
-    lyric_row = height - 4
-    for row in [lyric_row - 1, lyric_row, lyric_row + 1]:
-        if 0 <= row < height:
+def write_lines_centered(
+    frame: list[list[str]],
+    lines: Iterable[str],
+    start_row: int,
+    width: int,
+) -> None:
+    for offset, line in enumerate(lines):
+        row = start_row + offset
+        if 0 <= row < len(frame):
             frame[row] = [" "] * width
+            write_centered(frame, line, row, width)
 
-    put_centered_text(frame, "── Dunia Yang Nanti ──", lyric_row - 1, width, height)
-    put_centered_text(frame, lyric, lyric_row, width, height)
-            
+
+def frame_to_text(frame: list[list[str]]) -> str:
     return "\n".join("".join(row) for row in frame)
 
-def render_simple_text(lines, pad_rows=0, width=WIDTH, height=HEIGHT):
-    """Fungsi pembantu untuk menampilkan teks diam (judul/closing) di tengah layar bersih"""
-    total_text_rows = len(lines)
-    start_row = (height - total_text_rows) // 2 + pad_rows
-    
-    # Membuat canvas kosong
-    frame = [[" "] * width for _ in range(height)]
-    
-    # Menempel teks baris per baris
-    for i, text in enumerate(lines):
-        r = start_row + i
-        if 0 <= r < height:
-            visual_len = get_visual_length(text)
-            c = (width - visual_len) // 2
-            
-            curr_c = c
-            for ch in text:
-                char_len = 2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1
-                if 0 <= curr_c < width and curr_c + char_len <= width:
-                    frame[r][curr_c] = ch
-                    if char_len == 2:
-                        frame[r][curr_c+1] = ""
-                    curr_c += char_len
-                else:
-                    curr_c += char_len
 
-    return "\n".join("".join(row) for row in frame)
+def update_snow(snow: list[list[str]], width: int, height: int) -> None:
+    for row in range(height - 1, 0, -1):
+        for column in range(width):
+            if snow[row - 1][column] != " " and random.random() < SNOW_FALL_CHANCE:
+                snow[row][column] = snow[row - 1][column]
+                snow[row - 1][column] = " "
 
-def main():
-    width, height = get_canvas_size()
-    quote_lines = wrap_quote(QUOTE_TEXT, width)
+    for column in range(width):
+        if random.random() < SNOW_CLEAR_CHANCE:
+            snow[height - 1][column] = " "
 
-    # Diinisialisasi kosong total agar salju turun bertahap
-    snow = [[" "] * width for _ in range(height)]
-    pad = get_padding(height)
-    
+    for column in range(width):
+        if snow[0][column] == " " and random.random() < SNOW_SPAWN_CHANCE:
+            snow[0][column] = random.choice(FLAKES)
+
+
+def render_snow_scene(
+    snow: list[list[str]],
+    lyric: str,
+    quote_lines: Iterable[str],
+    size: CanvasSize,
+) -> str:
+    update_snow(snow, size.width, size.height)
+    frame = [row[:] for row in snow]
+
+    quote_start = max(2, (size.height - len(list(quote_lines))) // 2 - 2)
+    write_lines_centered(frame, quote_lines, quote_start, size.width)
+
+    lyric_row = size.height - 4
+    write_lines_centered(
+        frame,
+        (SONG_LABEL, lyric, ""),
+        lyric_row - 1,
+        size.width,
+    )
+
+    return frame_to_text(frame)
+
+
+def render_static_scene(
+    lines: Iterable[str],
+    size: CanvasSize,
+    row_offset: int = 0,
+) -> str:
+    lines = tuple(lines)
+    frame = new_frame(size.width, size.height)
+    start_row = (size.height - len(lines)) // 2 + row_offset
+    write_lines_centered(frame, lines, start_row, size.width)
+    return frame_to_text(frame)
+
+
+def write_scene(scene: str, padding: int) -> None:
+    sys.stdout.write("\033[H" + "\n" * padding + scene)
+    sys.stdout.flush()
+
+
+def animate_for(seconds: float, render_frame, padding: int) -> None:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        write_scene(render_frame(), padding)
+        time.sleep(FPS)
+
+
+def main() -> None:
+    size = get_canvas_size()
+    padding = get_vertical_padding(size.height)
+    quote_lines = tuple(wrap_text(QUOTE_TEXT, size.width))
+    snow = new_frame(size.width, size.height)
+
     try:
         hide_cursor()
-        clear()
-        
+        clear_screen()
 
-        title_lines = [
-            "⋆꙳•❅*‧ ‧*❆ ₊⋆",
-            "Before Love",
-            "Dunia Yang Nanti",
-            "⋆꙳•❅*‧ ‧*❆ ₊⋆"
-        ]
-        
-        title_output = render_simple_text(title_lines, pad_rows=-1, width=width, height=height)
-        sys.stdout.write("\033[H" + "\n" * pad + title_output)
-        sys.stdout.flush()
-        time.sleep(3.0)
-        
+        write_scene(render_static_scene(TITLE_LINES, size, row_offset=-1), padding)
+        time.sleep(INTRO_SECONDS)
 
-        deadline = time.time() + 4.0
-        while time.time() < deadline:
-            sys.stdout.write("\033[H" + "\n" * pad + render("", snow, quote_lines, width, height))
-            sys.stdout.flush()
-            time.sleep(FPS)
-            
+        animate_for(
+            QUOTE_SECONDS,
+            lambda: render_snow_scene(snow, "", quote_lines, size),
+            padding,
+        )
 
         for lyric, duration in LYRICS:
-            deadline = time.time() + duration
-            while time.time() < deadline:
-                sys.stdout.write("\033[H" + "\n" * pad + render(lyric, snow, quote_lines, width, height))
-                sys.stdout.flush()
-                time.sleep(FPS)
-                
+            animate_for(
+                duration,
+                lambda line=lyric: render_snow_scene(snow, line, quote_lines, size),
+                padding,
+            )
 
-        clear()
-        closing_lines = ["selesaikan dirimu dulu."]
-        closing_output = render_simple_text(closing_lines, width=width, height=height)
-        sys.stdout.write("\033[H" + "\n" * pad + closing_output)
-        sys.stdout.flush()
-        time.sleep(3.5)
-        clear()
-
+        clear_screen()
+        write_scene(render_static_scene(CLOSING_LINES, size), padding)
+        time.sleep(CLOSING_SECONDS)
+        clear_screen()
     except KeyboardInterrupt:
-        clear()
+        clear_screen()
     finally:
         show_cursor()
+
 
 if __name__ == "__main__":
     main()
